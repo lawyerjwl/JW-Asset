@@ -301,10 +301,22 @@ function fixBondPrice(d) {
   if (sh > 1e-9 && cost > 0) prices[NAME] = Math.round((cost / sh) * 1e6) / 1e6; else delete prices[NAME];
   return { ...d, prices };
 }
+// 휴대폰 앱(주소에 key를 붙여 요청)은 한 종목의 거래가 모두 같은 통화라고 보고 계산합니다.
+// 달러 종목에 원화 거래(예: 미국 국채 이자의 원화 세금)가 있으면 같은 원화 금액이 되도록 달러로 바꿔 보냅니다. 웹에는 원본 그대로 보냅니다.
+function oneCurrency(d) {
+  if (!d || !Array.isArray(d.transactions)) return d;
+  const fx = Number(d.profile && d.profile.fx) || 0, usd = new Set();
+  if (!(fx > 0)) return d;
+  d.transactions.forEach((t) => { if (t && t.type === "buy" && t.name) { if (t.currency === "USD") usd.add(t.name); else usd.delete(t.name); } });
+  const c = (v) => Math.round(((Number(v) || 0) / fx) * 1e6) / 1e6;
+  return { ...d, transactions: d.transactions.map((t) => (t && usd.has(t.name) && (t.currency || "KRW") !== "USD"
+    ? { ...t, price: c(t.price), fee: c(t.fee), currency: "USD", fxRate: fx } : t)) };
+}
+const forClient = (d, app) => (app ? fixBondPrice(oneCurrency(d)) : fixBondPrice(d));
 app.get("/backup", async (req, res) => {
   if (!backupReady(res)) return; if (!authOK(req, res)) return;
   // ver = 이 백업의 버전. 저장할 때 이 값을 돌려보내야 덮어쓸 수 있습니다.
-  try { const { content, sha } = await ghGet(); res.set("Cache-Control", "no-store"); res.json({ data: content ? fixBondPrice(JSON.parse(content)) : null, ver: sha || "none" }); }
+  try { const { content, sha } = await ghGet(); res.set("Cache-Control", "no-store"); res.json({ data: content ? forClient(JSON.parse(content), !req.get("x-backup-key")) : null, ver: sha || "none" }); }
   catch (e) { res.status(500).json({ error: String(e) }); }
 });
 app.post("/backup", async (req, res) => {
