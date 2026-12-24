@@ -101,14 +101,24 @@ async function yahooPrice(symbol) { const q = await yahoo(symbol); return q ? q.
 
 app.get("/", (_req, res) => res.send("LIFE ROAD price server OK. Try /quotes"));
 
-app.get("/quotes", async (_req, res) => {
+// 표에 없는 종목도 이름이 티커(QQQ)나 국내 종목코드(005930)면 조회: /quotes?also=QQQ,005930
+function withAlso(also) {
+  const m = { ...MAP };
+  String(also || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 20).forEach((n) => {
+    if (m[n]) return;
+    if (/^[A-Z][A-Z.\-]{0,5}$/.test(n)) m[n] = { source: "yahoo", symbol: n.replace(".", "-"), quote: "USD", out: "USD" };
+    else if (/^\d[0-9A-Z]{5}$/.test(n)) m[n] = { source: "naver", code: n, out: "KRW" };
+  });
+  return m;
+}
+app.get("/quotes", async (req, res) => {
   try {
     // USD/KRW 환율
     const fx = (await yahooPrice("KRW=X")) || (await yahooPrice("USDKRW=X"));
     const quotes = {};
     const prevQuotes = {};
     const currency = {};
-    for (const [name, cfg] of Object.entries(MAP)) {
+    for (const [name, cfg] of Object.entries(withAlso(req.query.also))) {
       const q = cfg.source === "naver" ? await naver(cfg.code) : await yahoo(cfg.symbol);
       if (q == null) continue;
       const conv = (px) => {
@@ -174,6 +184,36 @@ app.get("/quotes/at", async (req, res) => {
     }
     const fx = await at("KRW=X").catch(() => null);
     res.json({ date, fx: fx ? Math.round(fx * 100) / 100 : null, quotes });
+  } catch (e) { res.status(500).json({ error: String(e) }); }
+});
+
+/* ------------------------------------------------------------------ *
+ *  배당·분배금 이력 (주당 금액)
+ *   GET /dividends?also=QQQ
+ *   → { items: { "S&P500": [{ ex:"2026-10-29", pay:"2026-11-03", amount:117 }] }, currency }
+ *   ex = 배당락일(이 날 전날까지 가지고 있어야 받음), pay = 예상 지급일(배당락일 + 3영업일, 휴장일 미반영)
+ * ------------------------------------------------------------------ */
+const plusBiz = (d, n) => { let t = Date.parse(d); while (n > 0) { t += 86400000; const w = new Date(t).getUTCDay(); if (w !== 0 && w !== 6) n--; } return new Date(t).toISOString().slice(0, 10); };
+let divCache = {};
+app.get("/dividends", async (req, res) => {
+  try {
+    const items = {}, currency = {};
+    await Promise.all(Object.entries(withAlso(req.query.also)).map(async ([name, cfg]) => {
+      const sym = cfg.source === "naver" ? `${cfg.code}.KS` : cfg.symbol;
+      let c = divCache[sym];
+      if (!c || Date.now() - c.at > 6 * 3600 * 1000) {
+        const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=2y&events=div`, { headers: { "User-Agent": "Mozilla/5.0" } }).catch(() => null);
+        const r0 = r && r.ok ? (await r.json().catch(() => null))?.chart?.result?.[0] : null;
+        if (!r0) return;
+        const off = r0.meta?.gmtoffset || 0;
+        c = { at: Date.now(), list: Object.values(r0.events?.dividends || {}).filter((d) => d.amount > 0)
+          .map((d) => { const ex = new Date((d.date + off) * 1000).toISOString().slice(0, 10); return { ex, pay: plusBiz(ex, 3), amount: d.amount }; })
+          .sort((a, b) => (a.ex < b.ex ? -1 : 1)) };
+        divCache[sym] = c;
+      }
+      items[name] = c.list; currency[name] = cfg.out;
+    }));
+    res.json({ items, currency });
   } catch (e) { res.status(500).json({ error: String(e) }); }
 });
 
@@ -323,9 +363,14 @@ function tossReady(res) {
   return true;
 }
 // 액세스 토큰 발급 (Client Credentials) — 만료 1분 전 갱신
-async function tossToken() {
+let tossTokWait = null;
+function tossToken() {   // 동시에 여러 번 불러도 발급은 한 번만 (새로 발급하면 앞 토큰이 무효가 될 수 있음)
+  if (tossTok.token && Date.now() < tossTok.exp) return Promise.resolve(tossTok.token);
+  if (!tossTokWait) tossTokWait = tossIssue().finally(() => { tossTokWait = null; });
+  return tossTokWait;
+}
+async function tossIssue() {
   const now = Date.now();
-  if (tossTok.token && now < tossTok.exp) return tossTok.token;
   const body = new URLSearchParams({ grant_type: "client_credentials", client_id: TOSS_ID, client_secret: TOSS_SECRET });
   const r = await fetch(`${TOSS_BASE}/oauth2/token`, {
     method: "POST",
@@ -458,6 +503,56 @@ const TOSS_SYMBOL_MAP = {
   "0080X0": "S&P500 & 10 BOND",
   "003690": "우리사주",
 };
+/* 토스 거래내역(원장) 중 주문 조회에 없는 것: 배당 · 이자 · 채권 매매/만기 · 채권 이자 세금 (조회 전용)
+ *   GET /toss/ledger?account=N&from=YYYY-MM-DD   (결제일 기준, 결제 완료분만)
+ *   주식·ETF 매매는 /toss/sync 가 체결일 기준으로 처리하므로 여기서는 제외합니다.
+ *   입출금·환전·보관수수료는 실제 예수금(/toss/cash)에 이미 들어 있어 제외합니다. */
+function ledgerItem(t) {
+  if (!t.settled || t.isCancellation) return null;
+  const n = (v) => Number(v || 0), bond = t.assetClass === "BOND";
+  const bondName = String(t.isinCode || "").startsWith("US") ? "미국 국채" : "채권";
+  const base = {
+    key: ["tx", t.transactionType, t.transactionTime || t.settlementDate, t.symbol || t.isinCode || "", t.amount || "", t.quantity || ""].join("|"),
+    date: t.settlementDate, currency: t.currency || "KRW",
+    ...(t.currency === "USD" && n(t.exchangeRate) > 0 ? { fxRate: n(t.exchangeRate) } : {}),
+  };
+  const net = n(t.netAmount), fee = n(t.tax) + n(t.commission);
+  const income = (name) => ({ ...base, type: "dividend", name, shares: 0, price: Math.round((net + fee) * 1e6) / 1e6, fee });
+  switch (t.transactionType) {
+    case "DIVIDEND": return net > 0 ? income(TOSS_SYMBOL_MAP[t.symbol] || t.symbol || t.isinCode || "배당") : null;
+    case "INTEREST": return net > 0 ? income(bond ? bondName : "예수금 이자") : null;
+    case "WITHDRAWAL": return bond && net > 0 ? { ...base, type: "dividend", name: bondName, shares: 0, price: 0, fee: net, note: "채권 이자 세금" } : null;
+    case "DEPOSIT": return bond && net > 0 ? { ...base, type: "sell", name: bondName, bond: "maturity", amount: net, fee: 0, note: "채권 만기" } : null;
+    case "BUY": case "SELL": {
+      const qty = n(t.quantity), amount = n(t.amount);
+      if (!bond || !(qty > 0) || !(amount > 0)) return null;
+      // 채권 1개의 액면이 $1000·$100·$1 중 무엇이든 '액면 1달러 = 1주'로 통일 (대시보드 기록 방식)
+      const per = amount / qty, k = per >= 200 ? 1000 : per >= 20 ? 100 : 1, shares = qty * k;
+      return { ...base, type: t.transactionType === "BUY" ? "buy" : "sell", name: bondName, bond: "trade", shares, price: Math.round((amount / shares) * 1e6) / 1e6, amount, fee };
+    }
+    default: return null;
+  }
+}
+app.get("/toss/ledger", async (req, res) => {
+  if (!tossReady(res)) return; if (!authOK(req, res)) return;
+  const acc = req.query.account;
+  if (!acc) return res.status(400).json({ error: "account 파라미터 필요 (accountSeq)" });
+  if (!isDate(req.query.from)) return res.status(400).json({ error: "from=YYYY-MM-DD 필요" });
+  try {
+    const items = [];
+    let cursor = null, guard = 0;
+    do {
+      const qs = new URLSearchParams({ transactionTypes: "BUY,SELL,DIVIDEND,INTEREST,DEPOSIT,WITHDRAWAL", from: req.query.from, limit: "100" });
+      if (cursor) { qs.append("cursor", cursor); await new Promise((ok) => setTimeout(ok, 300)); }
+      const page = await tossGet(`/api/v1/transactions?${qs}`, acc);
+      const r = page.result || page;
+      (r.transactions || []).forEach((t) => { const it = ledgerItem(t); if (it) items.push(it); });
+      cursor = r.hasNext ? r.nextCursor : null;
+    } while (cursor && ++guard < 30);
+    items.sort((a, b) => (a.date < b.date ? -1 : 1));
+    res.json({ items });
+  } catch (e) { res.status(e.status || 500).json({ error: String(e.message), detail: e.body || null }); }
+});
 app.get("/toss/sync", async (req, res) => {
   if (!tossReady(res)) return; if (!authOK(req, res)) return;
   const acc = req.query.account;
