@@ -194,6 +194,25 @@ app.get("/quotes/at", async (req, res) => {
  *   ex = 배당락일(이 날 전날까지 가지고 있어야 받음), pay = 예상 지급일(배당락일 + 3영업일, 휴장일 미반영)
  * ------------------------------------------------------------------ */
 const plusBiz = (d, n) => { let t = Date.parse(d); while (n > 0) { t += 86400000; const w = new Date(t).getUTCDay(); if (w !== 0 && w !== 6) n--; } return new Date(t).toISOString().slice(0, 10); };
+/* 종목 상세 화면의 가격 추이:  GET /history?name=TLT  → { name, currency, points: [["2026-01-02", 87.1], ...] } (최근 1년 일별 종가) */
+const histCache = {};
+app.get("/history", async (req, res) => {
+  const name = String(req.query.name || ""), cfg = withAlso(name)[name];
+  if (!cfg) return res.status(404).json({ error: "시세를 알 수 없는 종목" });
+  try {
+    const c = histCache[name];
+    if (c && Date.now() - c.at < 3600 * 1000) return res.json(c.body);
+    const to = new Date().toISOString().slice(0, 10);
+    const m = await yahooDaily(cfg.source === "naver" ? `${cfg.code}.KS` : cfg.symbol, daysBefore(to, 372), to);
+    const points = Object.keys(m).sort().map((d) => [d, cfg.out === "USD" ? Math.round(m[d] * 100) / 100 : Math.round(m[d])]);
+    if (points.length < 2) return res.status(502).json({ error: "가격 이력 없음" });
+    const body = { name, currency: cfg.out, points };
+    if (Object.keys(histCache).length > 60) Object.keys(histCache).forEach((k) => delete histCache[k]);
+    histCache[name] = { at: Date.now(), body };
+    res.json(body);
+  } catch (e) { res.status(500).json({ error: String(e) }); }
+});
+
 let divCache = {};
 app.get("/dividends", async (req, res) => {
   try {
