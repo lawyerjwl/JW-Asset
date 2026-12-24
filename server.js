@@ -283,10 +283,28 @@ async function ghPut(text, sha, path = GH_PATH) {
   return j && j.content ? j.content.sha : null;
 }
 
+// 미국 국채는 공개 시세가 없어 '평균 매입가(달러)'로 평가합니다. 백업에 옛 원화 값(1주 = 9,291만원)이 남아 있으면
+// 이전 버전 앱이 그것을 달러로 읽어 자산이 수천만 억으로 부풀므로, 내보낼 때 항상 평균 매입가로 바꿔 줍니다.
+function fixBondPrice(d) {
+  const NAME = "미국 국채";
+  if (!d || !d.prices || !Array.isArray(d.transactions)) return d;
+  const n = (v) => Number(v) || 0, acc = {};
+  d.transactions.filter((t) => t && t.name === NAME && (t.type === "buy" || t.type === "sell"))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+    .forEach((t) => {
+      const p = acc[t.accountId] || (acc[t.accountId] = { sh: 0, cost: 0 }), q = n(t.shares);
+      if (t.type === "buy") { p.sh += q; p.cost += q * n(t.price) + n(t.fee); }
+      else if (p.sh > 0) { const k = Math.min(q, p.sh); p.cost -= (p.cost / p.sh) * k; p.sh -= k; }
+    });
+  const sh = Object.values(acc).reduce((s, p) => s + p.sh, 0), cost = Object.values(acc).reduce((s, p) => s + p.cost, 0);
+  const prices = { ...d.prices };
+  if (sh > 1e-9 && cost > 0) prices[NAME] = Math.round((cost / sh) * 1e6) / 1e6; else delete prices[NAME];
+  return { ...d, prices };
+}
 app.get("/backup", async (req, res) => {
   if (!backupReady(res)) return; if (!authOK(req, res)) return;
   // ver = 이 백업의 버전. 저장할 때 이 값을 돌려보내야 덮어쓸 수 있습니다.
-  try { const { content, sha } = await ghGet(); res.set("Cache-Control", "no-store"); res.json({ data: content ? JSON.parse(content) : null, ver: sha || "none" }); }
+  try { const { content, sha } = await ghGet(); res.set("Cache-Control", "no-store"); res.json({ data: content ? fixBondPrice(JSON.parse(content)) : null, ver: sha || "none" }); }
   catch (e) { res.status(500).json({ error: String(e) }); }
 });
 app.post("/backup", async (req, res) => {
