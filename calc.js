@@ -219,7 +219,7 @@ function applyQuotes(d, j, now) {
   });
   if (!Object.keys(updates).length) return null;
   return { ...d, profile: { ...d.profile, fx: j.fx ? Math.round(j.fx) : d.profile.fx }, prices: { ...d.prices, ...updates },
-    quoted: { at: now, prev, cur: { ...((d.quoted || {}).cur || {}), ...Object.fromEntries(Object.keys(updates).map((n) => [n, cur[n] || "KRW"])) } } };
+    quoted: { at: now, prev, day: { ...((d.quoted || {}).day || {}), ...(j.traded || {}) }, cur: { ...((d.quoted || {}).cur || {}), ...Object.fromEntries(Object.keys(updates).map((n) => [n, cur[n] || "KRW"])) } } };
 }
 
 export { computePositions, computeCash, recordQuarter, valueOf, visitPatch, applyQuotes };

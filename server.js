@@ -49,6 +49,8 @@ const MAP = {
   // BANK · 미국 국채(특정 채권) 는 단일 공개 시세가 없어 자동 대상 제외 → 대시보드에서 수동.
 };
 
+const kstDay = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);   // 한국 날짜
+
 // 네이버 금융 현재가 (국내 상장 ETF/주식)
 async function naver(code) {
   const tries = [
@@ -71,7 +73,8 @@ async function naver(code) {
                       String(d.compareToPreviousClosePrice ?? "").startsWith("-")) ? -1 : 1;
         if (!isNaN(diff) && diff !== 0) prev = cur - Math.abs(diff) * sign;
       }
-      if (cur != null) return { price: cur, prevClose: prev ?? cur };
+      const day = String(d.localTradedAt || "").match(/^\d{4}-\d{2}-\d{2}/);   // 마지막 체결일 (한국 시각)
+      if (cur != null) return { price: cur, prevClose: prev ?? cur, day: day ? day[0] : null };
     } catch (e) { /* try next */ }
   }
   return null;
@@ -92,7 +95,7 @@ async function yahoo(symbol) {
     const closes = j?.chart?.result?.[0]?.indicators?.quote?.[0]?.close;
     const valid = Array.isArray(closes) ? closes.filter((x) => typeof x === "number" && x > 0) : [];
     const prev = valid.length >= 2 ? valid[valid.length - 2] : (meta?.previousClose ?? null);
-    return { price: p, prevClose: (typeof prev === "number" && prev > 0) ? prev : p };
+    return { price: p, prevClose: (typeof prev === "number" && prev > 0) ? prev : p, day: meta.regularMarketTime > 0 ? kstDay(meta.regularMarketTime * 1000) : null };
   } catch (e) {
     return null;
   }
@@ -118,6 +121,10 @@ async function liveQuotes(also) {
     const quotes = {};
     const prevQuotes = {};
     const currency = {};
+    // 마지막 체결일(한국 날짜). 오늘 체결이 없으면(휴장·주말·개장 전) 전일 대비는 0 이어야 하므로 전일 종가 자리에 현재가를 넣습니다.
+    // 미국장은 새벽에 끝나므로 간밤의 등락은 그날(한국 날짜) 것으로 봅니다.
+    const traded = {}, now = kstDay(Date.now());
+    let krDay;
     for (const [name, cfg] of Object.entries(withAlso(also))) {
       const q = cfg.source === "naver" ? await naver(cfg.code) : await yahoo(cfg.symbol);
       if (q == null) continue;
@@ -134,10 +141,13 @@ async function liveQuotes(also) {
         const rd = (v) => (cfg.out === "USD" ? Math.round(v * 10000) / 10000 : Math.round(v));
         quotes[name] = rd(val);
         currency[name] = cfg.out;
-        prevQuotes[name] = rd(prevVal > 0 ? prevVal : val);
+        let day = q.day;
+        if (!day && cfg.source === "naver") { if (krDay === undefined) krDay = ((await yahoo("069500.KS")) || {}).day || null; day = krDay; }
+        if (day) traded[name] = day;
+        prevQuotes[name] = day && day < now ? quotes[name] : rd(prevVal > 0 ? prevVal : val);
       }
     }
-    return { fx: fx ? Math.round(fx) : null, asof: new Date().toISOString(), quotes, prevQuotes, currency };
+    return { fx: fx ? Math.round(fx) : null, asof: new Date().toISOString(), quotes, prevQuotes, currency, traded };
 }
 app.get("/quotes", async (req, res) => {
   try { res.json(await liveQuotes(req.query.also)); } catch (e) { res.status(500).json({ error: String(e) }); }
