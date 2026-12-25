@@ -8,7 +8,7 @@
 import express from "express";
 import cors from "cors";
 import crypto from "crypto";
-import { applyQuotes, valueOf, visitPatch } from "./calc.js";   // 대시보드와 같은 계산식
+import { applyQuotes, ledgerOrder, valueOf, visitPatch } from "./calc.js";   // 대시보드와 같은 계산식
 
 const app = express();
 app.set("trust proxy", 1);       // Render 프록시 뒤의 실제 접속 IP (비밀번호 시도 제한용)
@@ -341,7 +341,7 @@ function oneCurrency(d) {
   return { ...d, transactions: d.transactions.map((t) => (t && usd.has(t.name) && (t.currency || "KRW") !== "USD"
     ? { ...t, price: c(t.price), fee: c(t.fee), currency: "USD", fxRate: fx } : t)) };
 }
-const forClient = (d, app) => (app ? fixBondPrice(oneCurrency(d)) : fixBondPrice(d));
+const forClient = (d, app) => (app ? fixBondPrice(oneCurrency(d && d.transactions ? { ...d, transactions: ledgerOrder(d.transactions) } : d)) : fixBondPrice(d));   // 앱에는 같은 날 매수·매도 순서도 바로잡아 보냄
 app.get("/backup", async (req, res) => {
   if (!backupReady(res)) return; if (!authOK(req, res)) return;
   // ver = 이 백업의 버전. 저장할 때 이 값을 돌려보내야 덮어쓸 수 있습니다.

@@ -77,9 +77,29 @@ const USD_CASH = "달러예수금";
 // 예수금 전환일 — 이 날짜 이후 거래만 현금 잔고에 반영
 const CASH_START = "2026-08-01";
 
+// 거래를 날짜순으로. 같은 날 매도가 매수보다 먼저 기록돼 보유수량보다 많이 파는 것으로 보이면, 그날 매수를 먼저 계산
+// (순서를 바꾸지 않으면 이미 판 수량이 보유로 남고 실현손익도 매도금액 전부로 잡힘)
+function ledgerOrder(txns) {
+  const sorted = [...(txns || [])].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), have = {}, out = [];
+  const key = (t) => t.accountId + "||" + t.name;
+  const put = (t) => { if (t.type === "buy") have[key(t)] = (have[key(t)] || 0) + num(t.shares); else if (t.type === "sell") have[key(t)] = Math.max(0, (have[key(t)] || 0) - num(t.shares)); out.push(t); };
+  for (let i = 0, j; i < sorted.length; i = j) {
+    for (j = i; j < sorted.length && sorted[j].date === sorted[i].date;) j++;
+    let wait = [];
+    for (let k = i; k < j; k++) {
+      const t = sorted[k];
+      const short = t.type === "sell" && num(t.shares) > (have[key(t)] || 0) + 1e-9;
+      if (short && sorted.slice(k + 1, j).some((u) => u.type === "buy" && key(u) === key(t))) { wait.push(t); continue; }
+      put(t);
+      if (t.type === "buy" && wait.length) wait = wait.filter((w) => { if (key(w) !== key(t) || num(w.shares) > have[key(w)] + 1e-9) return true; put(w); return false; });
+    }
+    wait.forEach(put);
+  }
+  return out;
+}
 // 이동평균법 — 거래내역에서 종목별 보유수량·평균단가·실현손익·배당 계산
 function computePositions(txns, pricesByName, fx) {
-  const sorted = [...txns].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const sorted = ledgerOrder(txns);
   const g = {};
   for (const t of sorted) {
     if (t.name === KRW_CASH || t.name === USD_CASH) continue; // 예수금은 별도
@@ -222,4 +242,4 @@ function applyQuotes(d, j, now) {
     quoted: { at: now, prev, day: { ...((d.quoted || {}).day || {}), ...(j.traded || {}) }, cur: { ...((d.quoted || {}).cur || {}), ...Object.fromEntries(Object.keys(updates).map((n) => [n, cur[n] || "KRW"])) } } };
 }
 
-export { computePositions, computeCash, recordQuarter, valueOf, visitPatch, applyQuotes };
+export { ledgerOrder, computePositions, computeCash, recordQuarter, valueOf, visitPatch, applyQuotes };
