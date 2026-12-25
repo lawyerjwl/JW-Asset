@@ -1,4 +1,4 @@
-// LIFE ROAD 시세 서버 (option ①)
+// 투자 자산 시세 서버 (option ①)
 // 대시보드가 이 서버의 /quotes 를 호출하면, 종목별 현재가와 환율을 돌려줍니다.
 // 시세 출처: Yahoo Finance (무료, API 키 불필요). 서버에서 호출하므로 CORS/키 문제 없음.
 //
@@ -103,7 +103,7 @@ async function yahoo(symbol) {
 // 환율 등 단일 값만 필요할 때
 async function yahooPrice(symbol) { const q = await yahoo(symbol); return q ? q.price : null; }
 
-app.get("/", (_req, res) => res.send("LIFE ROAD price server OK. Try /quotes"));
+app.get("/", (_req, res) => res.send("투자 자산 price server OK. Try /quotes"));
 
 // 표에 없는 종목도 이름이 티커(QQQ)나 국내 종목코드(005930)면 조회: /quotes?also=QQQ,005930
 function withAlso(also) {
@@ -432,7 +432,7 @@ app.post("/inbox/clear", async (req, res) => {
 const AI_KEY = (process.env.ANTHROPIC_API_KEY || "").trim();
 const AI_MODEL = (process.env.AI_MODEL || "claude-sonnet-5-6").trim();
 const AI_LIMIT = Number(process.env.AI_DAILY_LIMIT) || 100;
-const AI_RULES = `당신은 'LIFE ROAD' 개인 자산관리 대시보드의 도우미입니다. 사용자는 이 기록의 주인입니다. 아래 <기록>에 있는 자료만 근거로 한국어 존댓말로 답하세요.
+const AI_RULES = `당신은 '투자 자산' 개인 자산관리 대시보드의 도우미입니다. 사용자는 이 기록의 주인입니다. 아래 <기록>에 있는 자료만 근거로 한국어 존댓말로 답하세요.
 
 답하는 방법
 - 첫 문장에 질문의 답을 바로 말하고, 이어서 근거가 되는 숫자를 짧게 보여 주세요. 보통 3~7문장이나 짧은 목록이면 충분합니다.
@@ -673,7 +673,7 @@ app.get("/toss/cash", async (req, res) => {
   }
 });
 
-/* 토스 체결 이력 → LIFE ROAD 거래내역 형식으로 변환 (조회 전용)
+/* 토스 체결 이력 → 투자 자산 거래내역 형식으로 변환 (조회 전용)
  *   GET /toss/sync?account=N
  *   전체 페이지를 순회해 체결(filledQuantity>0)만 거래로 변환해 돌려줍니다.
  *   실제 반영은 대시보드에서 사용자가 확인 후 진행합니다. */
@@ -785,4 +785,4 @@ app.get("/toss/sync", async (req, res) => {
   }
 });
 
-app.listen(port, () => console.log("LIFE ROAD price server listening on :" + port));
+app.listen(port, () => console.log("투자 자산 price server listening on :" + port));
